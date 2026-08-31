@@ -1,3 +1,4 @@
+```javascript
 const ASSETS = [
   {sym:'BTCUSDT',label:'BTC',name:'Bitcoin',cat:'bluechips'},
   {sym:'ETHUSDT',label:'ETH',name:'Ethereum',cat:'bluechips'},
@@ -65,8 +66,8 @@ const state = {
   paperBalance:10000,
   positions:[],
   botHistory:[],
-
   marketPrices:{},
+
   totalFeesPaid:0,
 
   multiBotActive:false,
@@ -75,214 +76,302 @@ const state = {
 
 const $ = id => document.getElementById(id);
 
-const num = (id,fallback) => {
+const num = (id, fallback) => {
   const el = $(id);
-  if(!el) return fallback;
+  if (!el) return fallback;
 
   const n = Number.parseFloat(el.value);
-  return Number.isFinite(n) ? n : fallback;
+
+  return Number.isFinite(n)
+    ? n
+    : fallback;
 };
 
 
-/* =========================================================
-   STORAGE
-========================================================= */
+// ============================================================
+// STORAGE
+// ============================================================
 
-function loadPersisted(){
-  try{
-    const s = JSON.parse(localStorage.getItem(KEY) || '{}');
+function loadPersisted() {
+  try {
+    const s = JSON.parse(
+      localStorage.getItem(KEY) || '{}'
+    );
 
-    Object.assign(state,{
+    Object.assign(state, {
       paperBalance:10000,
       positions:[],
       botHistory:[],
       totalFeesPaid:0,
       ...s,
+
       multiBotActive:false,
       scanning:false
     });
-  }catch{}
+
+  } catch (e) {
+    console.warn('Storage load failed:', e);
+  }
 }
 
-function persist(){
-  localStorage.setItem(KEY,JSON.stringify({
-    paperBalance:state.paperBalance,
-    positions:state.positions,
-    botHistory:state.botHistory,
-    totalFeesPaid:state.totalFeesPaid
-  }));
+function persist() {
+  try {
+    localStorage.setItem(
+      KEY,
+      JSON.stringify({
+        paperBalance:state.paperBalance,
+        positions:state.positions,
+        botHistory:state.botHistory,
+        totalFeesPaid:state.totalFeesPaid
+      })
+    );
+  } catch (e) {
+    console.warn('Storage save failed:', e);
+  }
 }
 
 
-/* =========================================================
-   LOG
-========================================================= */
+// ============================================================
+// LOGGING
+// ============================================================
 
-function logBot(msg){
-  const e=document.createElement('div');
+function logBot(msg) {
+  const box = $('botLog');
 
-  e.className='log-entry';
+  if (!box) return;
 
-  e.textContent=
+  const e = document.createElement('div');
+
+  e.className = 'log-entry';
+
+  e.textContent =
     `[${new Date().toLocaleTimeString('pl-PL')}] ${msg}`;
 
-  $('botLog').prepend(e);
+  box.prepend(e);
 }
 
-function esc(s){
-  return String(s).replace(/[&<>"']/g,c=>({
-    '&':'&amp;',
-    '<':'&lt;',
-    '>':'&gt;',
-    '"':'&quot;',
-    "'":'&#39;'
-  }[c]));
+function esc(s) {
+  return String(s).replace(
+    /[&<>"']/g,
+    c => ({
+      '&':'&amp;',
+      '<':'&lt;',
+      '>':'&gt;',
+      '"':'&quot;',
+      "'":'&#39;'
+    }[c])
+  );
 }
 
 
-/* =========================================================
-   BINANCE API
-========================================================= */
+// ============================================================
+// BINANCE REST API
+// ============================================================
 
-async function api(endpoint,params={}){
-  const u=new URL('/api/binance',location.origin);
+async function api(endpoint, params = {}) {
+  const u = new URL(
+    '/api/binance',
+    location.origin
+  );
 
-  u.searchParams.set('endpoint',endpoint);
+  u.searchParams.set(
+    'endpoint',
+    endpoint
+  );
 
-  Object.entries(params).forEach(([k,v])=>{
-    if(v !== undefined && v !== null){
-      u.searchParams.set(k,v);
+  Object.entries(params).forEach(
+    ([k,v]) => {
+      if (v !== undefined && v !== null) {
+        u.searchParams.set(k, v);
+      }
     }
-  });
+  );
 
-  const r=await fetch(u,{
+  const r = await fetch(u, {
+    method:'GET',
     cache:'no-store'
   });
 
-  if(!r.ok){
-    throw new Error(`API ${r.status}`);
+  const text = await r.text();
+
+  let data;
+
+  try {
+    data = JSON.parse(text);
+  } catch {
+    throw new Error(
+      `API returned invalid JSON (${r.status})`
+    );
   }
 
-  return r.json();
+  if (!r.ok) {
+    throw new Error(
+      data?.msg ||
+      data?.error ||
+      `API ${r.status}`
+    );
+  }
+
+  return data;
 }
 
-async function fetchKlines(symbol,interval,limit=500){
-  return api('klines',{
-    symbol,
-    interval,
-    limit
-  });
+async function fetchKlines(
+  symbol,
+  interval,
+  limit = 500
+) {
+  return api(
+    'klines',
+    {
+      symbol,
+      interval,
+      limit
+    }
+  );
 }
 
-async function fetchTicker(symbol){
-  return api('ticker',{
-    symbol
-  });
+async function fetchTicker(symbol) {
+  return api(
+    'ticker',
+    {
+      symbol
+    }
+  );
 }
 
-async function fetchTickers(){
+async function fetchTickers() {
   return api('ticker');
 }
 
 
-/* =========================================================
-   REAL-TIME BINANCE WEBSOCKET
-   BID / ASK
-========================================================= */
+// ============================================================
+// REAL-TIME BID / ASK WEBSOCKET
+// ============================================================
 
-function startBookTickerWS(){
+function startBookTickerWS() {
 
-  if(state.ws){
-    try{
+  if (state.ws) {
+    try {
       state.ws.close();
-    }catch{}
+    } catch {}
   }
 
-  if(state.wsReconnectTimer){
-    clearTimeout(state.wsReconnectTimer);
-    state.wsReconnectTimer=null;
+  if (state.wsReconnectTimer) {
+    clearTimeout(
+      state.wsReconnectTimer
+    );
+
+    state.wsReconnectTimer = null;
   }
 
-  const generation=++state.wsGeneration;
+  const generation =
+    ++state.wsGeneration;
 
-  const streams=ASSETS
-    .map(a=>`${a.sym.toLowerCase()}@bookTicker`)
+  const streams = ASSETS
+    .map(
+      a =>
+        `${a.sym.toLowerCase()}@bookTicker`
+    )
     .join('/');
 
-  const url=
+  const url =
     `wss://stream.binance.com:9443/stream?streams=${streams}`;
 
   let ws;
 
-  try{
-    ws=new WebSocket(url);
-  }catch(e){
-    scheduleBookTickerReconnect(generation);
+  try {
+    ws = new WebSocket(url);
+  } catch (e) {
+    console.error(
+      'WebSocket creation failed:',
+      e
+    );
+
+    scheduleBookTickerReconnect(
+      generation
+    );
+
     return;
   }
 
-  state.ws=ws;
+  state.ws = ws;
 
-  ws.onopen=()=>{
-    if(generation!==state.wsGeneration)return;
+  ws.onopen = () => {
+
+    if (
+      generation !==
+      state.wsGeneration
+    ) {
+      return;
+    }
 
     setStatus(
       'live',
       'live • Binance WebSocket'
     );
 
-    logBot('🟢 WebSocket Binance połączony.');
+    logBot(
+      '🟢 Binance WebSocket połączony.'
+    );
   };
 
-  ws.onmessage=(event)=>{
+  ws.onmessage = event => {
 
-    if(generation!==state.wsGeneration)return;
+    if (
+      generation !==
+      state.wsGeneration
+    ) {
+      return;
+    }
 
-    try{
+    try {
 
-      const msg=JSON.parse(event.data);
+      const msg =
+        JSON.parse(event.data);
 
-      const d=msg.data || msg;
+      const d =
+        msg.data || msg;
 
-      if(!d.s)return;
+      if (!d.s) return;
 
-      const bid=Number(d.b);
-      const ask=Number(d.a);
+      const bid =
+        Number(d.b);
 
-      if(
+      const ask =
+        Number(d.a);
+
+      if (
         !Number.isFinite(bid) ||
         !Number.isFinite(ask)
-      ){
+      ) {
         return;
       }
 
-      const q=state.quotes[d.s] || {};
+      const q =
+        state.quotes[d.s] || {};
 
-      q.bid=bid;
-      q.ask=ask;
-      q.mid=(bid+ask)/2;
+      q.bid = bid;
+      q.ask = ask;
+      q.mid = (bid + ask) / 2;
 
-      q.bidQty=Number(d.B) || 0;
-      q.askQty=Number(d.A) || 0;
+      q.bidQty =
+        Number(d.B) || 0;
 
-      q.time=Date.now();
+      q.askQty =
+        Number(d.A) || 0;
 
-      state.quotes[d.s]=q;
+      q.time = Date.now();
 
-      /*
-       * MID jest używany jako aktualna cena
-       * do wyświetlania rynku.
-       */
-      state.marketPrices[d.s]=q.mid;
+      state.quotes[d.s] = q;
 
-      /*
-       * Aktualnie wybrany asset
-       */
-      if(d.s===state.symbol){
+      state.marketPrices[d.s] =
+        q.mid;
 
-        state.bidPrice=bid;
-        state.askPrice=ask;
-        state.currentPrice=q.mid;
+      if (d.s === state.symbol) {
+
+        state.bidPrice = bid;
+        state.askPrice = ask;
+        state.currentPrice = q.mid;
 
         renderLiveQuote();
 
@@ -292,26 +381,36 @@ function startBookTickerWS(){
 
       updateAssetQuote(d.s);
 
-    }catch(e){
-      console.error(
+    } catch (e) {
+      console.warn(
         'WebSocket message error:',
         e
       );
     }
   };
 
-  ws.onerror=()=>{
-    try{
+  ws.onerror = error => {
+
+    console.warn(
+      'Binance WebSocket error:',
+      error
+    );
+
+    try {
       ws.close();
-    }catch{}
+    } catch {}
   };
 
-  ws.onclose=()=>{
+  ws.onclose = () => {
 
-    if(
-      generation===
+    if (
+      generation ===
       state.wsGeneration
-    ){
+    ) {
+      logBot(
+        '🟡 Binance WebSocket rozłączony. Ponawiam...'
+      );
+
       scheduleBookTickerReconnect(
         generation
       );
@@ -319,14 +418,18 @@ function startBookTickerWS(){
   };
 }
 
+function scheduleBookTickerReconnect(
+  generation
+) {
 
-function scheduleBookTickerReconnect(generation){
-
-  if(generation!==state.wsGeneration){
+  if (
+    generation !==
+    state.wsGeneration
+  ) {
     return;
   }
 
-  if(state.wsReconnectTimer){
+  if (state.wsReconnectTimer) {
     clearTimeout(
       state.wsReconnectTimer
     );
@@ -337,247 +440,307 @@ function scheduleBookTickerReconnect(generation){
     'reconnecting • Binance WebSocket'
   );
 
-  state.wsReconnectTimer=setTimeout(
-    ()=>startBookTickerWS(),
-    2000
-  );
+  state.wsReconnectTimer =
+    setTimeout(
+      () => startBookTickerWS(),
+      2000
+    );
 }
 
 
-/* =========================================================
-   LIVE QUOTE UI
-========================================================= */
+// ============================================================
+// LIVE QUOTE UI
+// ============================================================
 
-function renderLiveQuote(){
+function renderLiveQuote() {
 
-  const q=state.quotes[state.symbol];
+  const q =
+    state.quotes[state.symbol];
 
-  if(!q)return;
+  if (!q) return;
 
-  state.bidPrice=q.bid;
-  state.askPrice=q.ask;
-  state.currentPrice=q.mid;
+  state.bidPrice = q.bid;
+  state.askPrice = q.ask;
+  state.currentPrice = q.mid;
 
-  if($('curPrice')){
-    $('curPrice').textContent=
+  if ($('curPrice')) {
+    $('curPrice').textContent =
       fmtPrice(q.mid);
   }
 
-  if($('curBid')){
-    $('curBid').textContent=
+  if ($('curBid')) {
+    $('curBid').textContent =
       fmtPrice(q.bid);
   }
 
-  if($('curAsk')){
-    $('curAsk').textContent=
+  if ($('curAsk')) {
+    $('curAsk').textContent =
       fmtPrice(q.ask);
   }
 
-  if($('curSpread')){
-    $('curSpread').textContent=
-      fmtPrice(q.ask-q.bid);
+  if ($('curSpread')) {
+    $('curSpread').textContent =
+      fmtPrice(
+        q.ask - q.bid
+      );
+  }
+}
+
+function updateAssetQuote(symbol) {
+
+  const q =
+    state.quotes[symbol];
+
+  if (!q) return;
+
+  const bid =
+    $('bid-' + symbol);
+
+  const ask =
+    $('ask-' + symbol);
+
+  if (bid) {
+    bid.textContent =
+      fmtPrice(q.bid);
+  }
+
+  if (ask) {
+    ask.textContent =
+      fmtPrice(q.ask);
   }
 }
 
 
-function updateAssetQuote(symbol){
+// ============================================================
+// INDICATORS
+// ============================================================
 
-  const q=state.quotes[symbol];
+function ema(values, period) {
 
-  if(!q)return;
+  const out =
+    Array(values.length).fill(null);
 
-  const bid=$('bid-'+symbol);
-  const ask=$('ask-'+symbol);
+  const k =
+    2 / (period + 1);
 
-  if(bid){
-    bid.textContent=
-      fmtPrice(q.bid);
-  }
+  let prev = null;
 
-  if(ask){
-    ask.textContent=
-      fmtPrice(q.ask);
-  }
-}
+  for (
+    let i = 0;
+    i < values.length;
+    i++
+  ) {
 
+    if (i === period - 1) {
 
-/* =========================================================
-   INDICATORS
-========================================================= */
-
-function ema(values,period){
-
-  const out=Array(values.length).fill(null);
-
-  const k=2/(period+1);
-
-  let prev=null;
-
-  for(let i=0;i<values.length;i++){
-
-    if(i===period-1){
-
-      prev=
+      prev =
         values
-          .slice(0,period)
-          .reduce((a,b)=>a+b,0)/period;
+          .slice(0, period)
+          .reduce(
+            (a,b) => a + b,
+            0
+          ) / period;
 
-      out[i]=prev;
+      out[i] = prev;
 
-    }else if(i>=period){
+    } else if (i >= period) {
 
-      prev=
-        values[i]*k+
-        prev*(1-k);
+      prev =
+        values[i] * k +
+        prev * (1 - k);
 
-      out[i]=prev;
+      out[i] = prev;
     }
   }
 
   return out;
 }
 
+function rsi(
+  values,
+  period = 14
+) {
 
-function rsi(values,period=14){
-
-  const out=
+  const out =
     Array(values.length).fill(null);
 
-  let g=0;
-  let l=0;
+  let g = 0;
+  let l = 0;
 
-  let ag=null;
-  let al=null;
+  let ag = null;
+  let al = null;
 
-  for(let i=1;i<values.length;i++){
+  for (
+    let i = 1;
+    i < values.length;
+    i++
+  ) {
 
-    const d=
-      values[i]-values[i-1];
+    const d =
+      values[i] -
+      values[i - 1];
 
-    const gain=Math.max(d,0);
-    const loss=Math.max(-d,0);
+    const gain =
+      Math.max(d, 0);
 
-    if(i<=period){
+    const loss =
+      Math.max(-d, 0);
 
-      g+=gain;
-      l+=loss;
+    if (i <= period) {
 
-      if(i===period){
+      g += gain;
+      l += loss;
 
-        ag=g/period;
-        al=l/period;
+      if (i === period) {
 
-        out[i]=
-          al===0
+        ag = g / period;
+        al = l / period;
+
+        out[i] =
+          al === 0
             ? 100
-            : 100-100/(1+ag/al);
+            : 100 -
+              100 /
+              (1 + ag / al);
       }
 
-    }else{
+    } else {
 
-      ag=
-        (ag*(period-1)+gain)/period;
+      ag =
+        (ag * (period - 1) +
+          gain) / period;
 
-      al=
-        (al*(period-1)+loss)/period;
+      al =
+        (al * (period - 1) +
+          loss) / period;
 
-      out[i]=
-        al===0
+      out[i] =
+        al === 0
           ? 100
-          : 100-100/(1+ag/al);
+          : 100 -
+            100 /
+            (1 + ag / al);
     }
   }
 
   return out;
 }
 
+function macd(values) {
 
-function macd(values){
+  const a =
+    ema(values, 12);
 
-  const a=ema(values,12);
-  const b=ema(values,26);
+  const b =
+    ema(values, 26);
 
-  const line=values.map(
-    (_,i)=>
-      a[i]!=null&&b[i]!=null
-        ? a[i]-b[i]
-        : null
+  const line =
+    values.map(
+      (_,i) =>
+        a[i] != null &&
+        b[i] != null
+          ? a[i] - b[i]
+          : null
+    );
+
+  const raw =
+    line.filter(
+      v => v != null
+    );
+
+  const sigRaw =
+    ema(raw, 9);
+
+  const signal =
+    Array(values.length)
+      .fill(null);
+
+  const off =
+    values.length -
+    raw.length;
+
+  sigRaw.forEach(
+    (v,i) => {
+
+      if (v != null) {
+        signal[
+          off + i
+        ] = v;
+      }
+    }
   );
 
-  const raw=
-    line.filter(v=>v!=null);
-
-  const sigRaw=ema(raw,9);
-
-  const signal=
-    Array(values.length).fill(null);
-
-  const off=
-    values.length-raw.length;
-
-  sigRaw.forEach((v,i)=>{
-
-    if(v!=null){
-      signal[off+i]=v;
-    }
-
-  });
-
-  return{
+  return {
     macdLine:line,
     signalLine:signal,
     hist:line.map(
-      (v,i)=>
-        v!=null&&signal[i]!=null
-          ? v-signal[i]
+      (v,i) =>
+        v != null &&
+        signal[i] != null
+          ? v - signal[i]
           : null
     )
   };
 }
 
+function atr(
+  klines,
+  p = 14
+) {
 
-function atr(klines,p=14){
+  const tr = [];
 
-  const tr=[];
+  for (
+    let i = 0;
+    i < klines.length;
+    i++
+  ) {
 
-  for(let i=0;i<klines.length;i++){
+    const h =
+      +klines[i][2];
 
-    const h=+klines[i][2];
-    const l=+klines[i][3];
+    const l =
+      +klines[i][3];
 
-    const pc=
+    const pc =
       i
-        ? +klines[i-1][4]
+        ? +klines[i - 1][4]
         : l;
 
     tr.push(
       Math.max(
-        h-l,
-        Math.abs(h-pc),
-        Math.abs(l-pc)
+        h - l,
+        Math.abs(h - pc),
+        Math.abs(l - pc)
       )
     );
   }
 
-  const out=
-    Array(klines.length).fill(null);
+  const out =
+    Array(klines.length)
+      .fill(null);
 
-  let sum=0;
+  let sum = 0;
 
-  for(let i=0;i<tr.length;i++){
+  for (
+    let i = 0;
+    i < tr.length;
+    i++
+  ) {
 
-    if(i<p){
+    if (i < p) {
 
-      sum+=tr[i];
+      sum += tr[i];
 
-      if(i===p-1){
-        out[i]=sum/p;
+      if (i === p - 1) {
+        out[i] = sum / p;
       }
 
-    }else{
+    } else {
 
-      out[i]=
-        (out[i-1]*(p-1)+tr[i])/p;
+      out[i] =
+        (out[i - 1] * (p - 1) +
+          tr[i]) / p;
     }
   }
 
@@ -585,9 +748,9 @@ function atr(klines,p=14){
 }
 
 
-/* =========================================================
-   SIGNAL
-========================================================= */
+// ============================================================
+// SIGNAL
+// ============================================================
 
 function computeSignalAt(
   i,
@@ -596,93 +759,102 @@ function computeSignalAt(
   e200,
   ra,
   m
-){
+) {
 
-  if(i<200){
+  if (i < 200) {
 
-    return{
+    return {
       verdict:'HOLD',
       cls:'hold',
       conf:'Minimum 200 świec.'
     };
   }
 
-  const p=c[i];
-  const rv=ra[i];
+  const p = c[i];
+  const rv = ra[i];
+  const e = e200[i];
+  const ep =
+    e200[Math.max(0, i - 5)];
 
-  const e=e200[i];
+  const ml =
+    m.macdLine[i];
 
-  const ep=
-    e200[Math.max(0,i-5)];
+  const sl =
+    m.signalLine[i];
 
-  const ml=m.macdLine[i];
-  const sl=m.signalLine[i];
+  const mp =
+    m.macdLine[i - 1];
 
-  const mp=m.macdLine[i-1];
-  const sp=m.signalLine[i-1];
+  const sp =
+    m.signalLine[i - 1];
 
-  if(
+  if (
     !e ||
-    rv==null ||
-    ml==null ||
-    sl==null ||
-    mp==null ||
-    sp==null
-  ){
+    rv == null ||
+    ml == null ||
+    sl == null ||
+    mp == null ||
+    sp == null
+  ) {
 
-    return{
+    return {
       verdict:'HOLD',
       cls:'hold',
       conf:'Wskaźniki niegotowe.'
     };
   }
 
-  const up=
-    p>e &&
-    e>=ep;
+  const up =
+    p > e &&
+    e >= ep;
 
-  const down=
-    p<e &&
-    e<=ep;
+  const down =
+    p < e &&
+    e <= ep;
 
-  const cu=
-    mp<=sp &&
-    ml>sl;
+  const cu =
+    mp <= sp &&
+    ml > sl;
 
-  const cd=
-    mp>=sp &&
-    ml<sl;
+  const cd =
+    mp >= sp &&
+    ml < sl;
 
-  const mode=
-    $('botRsiFilter')?.value || 'moderate';
+  const mode =
+    $('botRsiFilter')?.value ||
+    'moderate';
 
-  let rb=true;
-  let rs=true;
+  let rb = true;
+  let rs = true;
 
-  if(mode==='strict'){
+  if (mode === 'strict') {
 
-    rb=
-      rv>45 &&
-      rv<62;
+    rb =
+      rv > 45 &&
+      rv < 62;
 
-    rs=
-      rv<55 &&
-      rv>38;
+    rs =
+      rv < 55 &&
+      rv > 38;
 
-  }else if(mode==='moderate'){
+  } else if (mode === 'moderate') {
 
-    rb=
-      rv>30 &&
-      rv<70;
+    rb =
+      rv > 30 &&
+      rv < 70;
 
-    rs=
-      rv>30 &&
-      rv<70;
+    rs =
+      rv > 30 &&
+      rv < 70;
   }
 
-  if(up&&cu&&rb){
+  if (
+    up &&
+    cu &&
+    rb
+  ) {
 
-    return{
+    return {
       verdict:'BUY',
       cls:'buy',
       conf:
@@ -690,9 +862,13 @@ function computeSignalAt(
     };
   }
 
-  if(down&&cd&&rs){
+  if (
+    down &&
+    cd &&
+    rs
+  ) {
 
-    return{
+    return {
       verdict:'SELL',
       cls:'sell',
       conf:
@@ -700,7 +876,7 @@ function computeSignalAt(
     };
   }
 
-  return{
+  return {
     verdict:'HOLD',
     cls:'hold',
     conf:
@@ -709,37 +885,51 @@ function computeSignalAt(
 }
 
 
-/* =========================================================
-   CANVAS
-========================================================= */
+// ============================================================
+// CHARTS
+// ============================================================
 
-function setupCanvas(c){
+function setupCanvas(c) {
 
-  const ratio=
+  if (!c) {
+    return {
+      ctx:null,
+      w:0,
+      h:0
+    };
+  }
+
+  const ratio =
     Math.max(
       1,
-      devicePixelRatio||1
+      devicePixelRatio || 1
     );
 
-  const rect=
+  const rect =
     c.getBoundingClientRect();
 
-  const w=
+  const w =
     Math.max(
       10,
       rect.width
     );
 
-  const h=
-    Number(c.getAttribute('height'))||100;
+  const h =
+    Number(
+      c.getAttribute('height')
+    ) || 100;
 
-  c.width=
-    Math.floor(w*ratio);
+  c.width =
+    Math.floor(
+      w * ratio
+    );
 
-  c.height=
-    Math.floor(h*ratio);
+  c.height =
+    Math.floor(
+      h * ratio
+    );
 
-  const ctx=
+  const ctx =
     c.getContext('2d');
 
   ctx.setTransform(
@@ -751,22 +941,30 @@ function setupCanvas(c){
     0
   );
 
-  return{
+  return {
     ctx,
     w,
     h
   };
 }
 
-
 function lineChart(
   id,
   arrays,
   colors
-){
+) {
 
-  const{ctx,w,h}=
-    setupCanvas($(id));
+  const canvas = $(id);
+
+  if (!canvas) return;
+
+  const {
+    ctx,
+    w,
+    h
+  } = setupCanvas(canvas);
+
+  if (!ctx) return;
 
   ctx.clearRect(
     0,
@@ -775,84 +973,103 @@ function lineChart(
     h
   );
 
-  const vals=
+  const vals =
     arrays
       .flat()
       .filter(
-        v=>
-          v!=null &&
+        v =>
+          v != null &&
           Number.isFinite(v)
       );
 
-  if(!vals.length)return;
+  if (!vals.length) return;
 
-  const min=Math.min(...vals);
-  const max=Math.max(...vals);
+  const min =
+    Math.min(...vals);
 
-  const range=max-min||1;
+  const max =
+    Math.max(...vals);
 
-  const p=8;
+  const range =
+    max - min || 1;
 
-  const x=i=>
-    p+
-    (i/
-      Math.max(
-        1,
-        arrays[0].length-1
-      )
-    )*
-    (w-2*p);
+  const p = 8;
 
-  const y=v=>
-    p+
-    (1-(v-min)/range)*
-    (h-2*p);
+  const x =
+    i =>
+      p +
+      (i /
+        Math.max(
+          1,
+          arrays[0].length - 1
+        )) *
+      (w - 2 * p);
 
-  ctx.strokeStyle='#1A212C';
+  const y =
+    v =>
+      p +
+      (1 -
+        (v - min) / range) *
+      (h - 2 * p);
 
-  for(let g=0;g<4;g++){
+  ctx.strokeStyle =
+    '#1A212C';
 
-    const gy=
-      p+
-      (h-2*p)*g/3;
+  for (
+    let g = 0;
+    g < 4;
+    g++
+  ) {
+
+    const gy =
+      p +
+      (h - 2 * p) *
+      g / 3;
 
     ctx.beginPath();
-    ctx.moveTo(p,gy);
-    ctx.lineTo(w-p,gy);
+    ctx.moveTo(p, gy);
+    ctx.lineTo(w - p, gy);
     ctx.stroke();
   }
 
   arrays.forEach(
-    (arr,ai)=>{
+    (arr, ai) => {
 
       ctx.beginPath();
 
-      ctx.strokeStyle=
+      ctx.strokeStyle =
         colors[ai];
 
-      ctx.lineWidth=
-        ai===0
+      ctx.lineWidth =
+        ai === 0
           ? 1.8
           : 1.25;
 
-      let started=false;
+      let started = false;
 
       arr.forEach(
-        (v,i)=>{
+        (v,i) => {
 
-          if(v==null)return;
+          if (v == null) return;
 
-          const px=x(i);
-          const py=y(v);
+          const px = x(i);
+          const py = y(v);
 
-          if(!started){
+          if (!started) {
 
-            ctx.moveTo(px,py);
-            started=true;
+            ctx.moveTo(
+              px,
+              py
+            );
 
-          }else{
+            started = true;
 
-            ctx.lineTo(px,py);
+          } else {
+
+            ctx.lineTo(
+              px,
+              py
+            );
           }
         }
       );
@@ -862,13 +1079,20 @@ function lineChart(
   );
 }
 
+function drawRsi(arr) {
 
-function drawRsi(arr){
+  const canvas =
+    $('rsiCanvas');
 
-  const{ctx,w,h}=
-    setupCanvas(
-      $('rsiCanvas')
-    );
+  if (!canvas) return;
+
+  const {
+    ctx,
+    w,
+    h
+  } = setupCanvas(canvas);
+
+  if (!ctx) return;
 
   ctx.clearRect(
     0,
@@ -877,111 +1101,127 @@ function drawRsi(arr){
     h
   );
 
-  const p=6;
+  const p = 6;
 
-  const x=i=>
-    p+
-    i/
-    Math.max(
-      1,
-      arr.length-1
-    )*
-    (w-2*p);
+  const x =
+    i =>
+      p +
+      i /
+      Math.max(
+        1,
+        arr.length - 1
+      ) *
+      (w - 2 * p);
 
-  const y=v=>
-    p+
-    (1-v/100)*
-    (h-2*p);
+  const y =
+    v =>
+      p +
+      (1 - v / 100) *
+      (h - 2 * p);
 
-  ctx.fillStyle=
+  ctx.fillStyle =
     'rgba(232,93,93,.06)';
 
   ctx.fillRect(
     p,
     p,
-    w-2*p,
-    y(70)-p
+    w - 2 * p,
+    y(70) - p
   );
 
-  ctx.fillStyle=
+  ctx.fillStyle =
     'rgba(53,196,140,.06)';
 
   ctx.fillRect(
     p,
     y(30),
-    w-2*p,
-    h-p-y(30)
+    w - 2 * p,
+    h - p - y(30)
   );
 
-  ctx.strokeStyle='#232C38';
+  ctx.strokeStyle =
+    '#232C38';
 
   ctx.setLineDash([
     3,
     3
   ]);
 
-  [30,50,70].forEach(v=>{
+  [30,50,70].forEach(
+    v => {
 
-    ctx.beginPath();
+      ctx.beginPath();
 
-    ctx.moveTo(
-      p,
-      y(v)
-    );
+      ctx.moveTo(
+        p,
+        y(v)
+      );
 
-    ctx.lineTo(
-      w-p,
-      y(v)
-    );
+      ctx.lineTo(
+        w - p,
+        y(v)
+      );
 
-    ctx.stroke();
-  });
+      ctx.stroke();
+    }
+  );
 
   ctx.setLineDash([]);
 
   ctx.beginPath();
 
-  ctx.strokeStyle='#D9A441';
-  ctx.lineWidth=1.5;
+  ctx.strokeStyle =
+    '#D9A441';
 
-  let s=false;
+  ctx.lineWidth = 1.5;
 
-  arr.forEach((v,i)=>{
+  let s = false;
 
-    if(v==null)return;
+  arr.forEach(
+    (v,i) => {
 
-    if(!s){
+      if (v == null) return;
 
-      ctx.moveTo(
-        x(i),
-        y(v)
-      );
+      if (!s) {
 
-      s=true;
+        ctx.moveTo(
+          x(i),
+          y(v)
+        );
 
-    }else{
+        s = true;
 
-      ctx.lineTo(
-        x(i),
-        y(v)
-      );
+      } else {
+
+        ctx.lineTo(
+          x(i),
+          y(v)
+        );
+      }
     }
-  });
+  );
 
   ctx.stroke();
 }
-
 
 function drawMacd(
   hist,
   ml,
   sl
-){
+) {
 
-  const{ctx,w,h}=
-    setupCanvas(
-      $('macdCanvas')
-    );
+  const canvas =
+    $('macdCanvas');
+
+  if (!canvas) return;
+
+  const {
+    ctx,
+    w,
+    h
+  } = setupCanvas(canvas);
+
+  if (!ctx) return;
 
   ctx.clearRect(
     0,
@@ -990,40 +1230,47 @@ function drawMacd(
     h
   );
 
-  const p=6;
+  const p = 6;
 
-  const all=
+  const all =
     hist
-      .concat(ml,sl)
+      .concat(ml, sl)
       .filter(
-        v=>v!=null
+        v => v != null
       );
 
-  const max=
+  if (!all.length) return;
+
+  const max =
     Math.max(
-      ...all.map(v=>Math.abs(v)),
+      ...all.map(
+        Math.abs
+      ),
       .0001
     );
 
-  const zero=
-    p+
-    (h-2*p)/2;
+  const zero =
+    p +
+    (h - 2 * p) / 2;
 
-  const x=i=>
-    p+
-    i/
-    Math.max(
-      1,
-      hist.length-1
-    )*
-    (w-2*p);
+  const x =
+    i =>
+      p +
+      i /
+      Math.max(
+        1,
+        hist.length - 1
+      ) *
+      (w - 2 * p);
 
-  const y=v=>
-    zero-
-    v/max*
-    ((h-2*p)/2);
+  const y =
+    v =>
+      zero -
+      v / max *
+      ((h - 2 * p) / 2);
 
-  ctx.strokeStyle='#232C38';
+  ctx.strokeStyle =
+    '#232C38';
 
   ctx.beginPath();
 
@@ -1033,66 +1280,77 @@ function drawMacd(
   );
 
   ctx.lineTo(
-    w-p,
+    w - p,
     zero
   );
 
   ctx.stroke();
 
-  const bw=
+  const bw =
     Math.max(
       1,
-      (w-2*p)/
-      hist.length*.7
+      (w - 2 * p) /
+      hist.length *
+      .7
     );
 
-  hist.forEach((v,i)=>{
+  hist.forEach(
+    (v,i) => {
 
-    if(v==null)return;
+      if (v == null) return;
 
-    ctx.fillStyle=
-      v>=0
-        ? 'rgba(53,196,140,.6)'
-        : 'rgba(232,93,93,.6)';
+      ctx.fillStyle =
+        v >= 0
+          ? 'rgba(53,196,140,.6)'
+          : 'rgba(232,93,93,.6)';
 
-    const yy=y(v);
+      const yy =
+        y(v);
 
-    ctx.fillRect(
-      x(i)-bw/2,
-      Math.min(yy,zero),
-      bw,
-      Math.abs(yy-zero)
-    );
-  });
+      ctx.fillRect(
+        x(i) - bw / 2,
+        Math.min(
+          yy,
+          zero
+        ),
+        bw,
+        Math.abs(
+          yy - zero
+        )
+      );
+    }
+  );
 
   [
     [ml,'#E8ECF1'],
     [sl,'#D9A441']
   ].forEach(
-    ([arr,col])=>{
+    ([arr,col]) => {
 
       ctx.beginPath();
 
-      ctx.strokeStyle=col;
-      ctx.lineWidth=1.2;
+      ctx.strokeStyle =
+        col;
 
-      let s=false;
+      ctx.lineWidth = 1.2;
+
+      let s = false;
 
       arr.forEach(
-        (v,i)=>{
+        (v,i) => {
 
-          if(v==null)return;
+          if (v == null) return;
 
-          if(!s){
+          if (!s) {
 
             ctx.moveTo(
               x(i),
               y(v)
             );
 
-            s=true;
+            s = true;
 
-          }else{
+          } else {
 
             ctx.lineTo(
               x(i),
@@ -1108,24 +1366,31 @@ function drawMacd(
 }
 
 
-/* =========================================================
-   FORMAT
-========================================================= */
+// ============================================================
+// PRICE FORMAT
+// ============================================================
 
-function fmtPrice(p){
+function fmtPrice(p) {
 
-  if(!Number.isFinite(p)){
+  if (
+    !Number.isFinite(
+      Number(p)
+    )
+  ) {
     return '—';
   }
 
-  const d=
-    p>=100
+  const value =
+    Number(p);
+
+  const d =
+    value >= 100
       ? 2
-      : p>=1
+      : value >= 1
         ? 4
         : 6;
 
-  return Number(p).toLocaleString(
+  return value.toLocaleString(
     'en-US',
     {
       minimumFractionDigits:d,
@@ -1135,265 +1400,307 @@ function fmtPrice(p){
 }
 
 
-/* =========================================================
-   SIGNAL UI
-========================================================= */
+// ============================================================
+// SIGNAL UI
+// ============================================================
 
-function renderSignal(sig){
+function renderSignal(sig) {
 
-  if(!$('verdictText'))return;
+  if (!$('verdictText')) return;
 
-  $('verdictText').textContent=
-    sig.verdict==='BUY'
+  $('verdictText').textContent =
+    sig.verdict === 'BUY'
       ? 'KUPUJ (LONG)'
-      : sig.verdict==='SELL'
+      : sig.verdict === 'SELL'
         ? 'SPRZEDAJ (SHORT)'
         : 'CZEKAJ (HOLD)';
 
-  $('verdictText').className=
+  $('verdictText').className =
     `verdict ${sig.cls}`;
 
-  $('confText').textContent=
-    sig.conf;
+  if ($('confText')) {
+    $('confText').textContent =
+      sig.conf;
+  }
 }
 
 
-/* =========================================================
-   BOT HISTORY
-========================================================= */
+// ============================================================
+// BOT HISTORY
+// ============================================================
 
-function updateBotHistoryUI(){
+function updateBotHistoryUI() {
 
-  const tb=$('botHistoryRows');
+  const tb =
+    $('botHistoryRows');
 
-  if(!tb)return;
+  if (!tb) return;
 
-  if(!state.botHistory.length){
+  if (!state.botHistory.length) {
 
-    tb.innerHTML=
+    tb.innerHTML =
       '<tr><td colspan="5" class="empty-cell">Brak historii</td></tr>';
 
     return;
   }
 
-  let pnl=0;
-  let w=0;
+  let pnl = 0;
+  let w = 0;
 
-  tb.innerHTML='';
+  tb.innerHTML = '';
 
   state.botHistory
     .slice(0,50)
-    .forEach(h=>{
+    .forEach(
+      h => {
 
-      pnl+=h.netPnl;
+        pnl += h.netPnl;
 
-      if(h.netPnl>0)w++;
+        if (h.netPnl > 0) {
+          w++;
+        }
 
-      const tr=
-        document.createElement('tr');
+        const tr =
+          document.createElement('tr');
 
-      tr.innerHTML=`
-        <td>
-          <b>${esc(h.symbol.replace('USDT',''))}</b>
-        </td>
+        tr.innerHTML = `
+          <td>
+            <b>${esc(
+              h.symbol.replace(
+                'USDT',
+                ''
+              )
+            )}</b>
+          </td>
 
-        <td class="${h.type==='LONG'?'bull':'bear'}">
-          ${h.type}
-        </td>
+          <td class="${
+            h.type === 'LONG'
+              ? 'bull'
+              : 'bear'
+          }">
+            ${h.type}
+          </td>
 
-        <td>
-          ${h.fees.toFixed(2)}$
-        </td>
+          <td>
+            ${h.fees.toFixed(2)}$
+          </td>
 
-        <td>
-          ${h.slippage.toFixed(2)}$
-        </td>
+          <td>
+            ${h.slippage.toFixed(2)}$
+          </td>
 
-        <td class="${h.netPnl>=0?'bull':'bear'}">
-          <b>
-            ${h.netPnl>=0?'+':''}${h.netPnl.toFixed(2)}$
-          </b>
-        </td>
-      `;
+          <td class="${
+            h.netPnl >= 0
+              ? 'bull'
+              : 'bear'
+          }">
+            <b>
+              ${
+                h.netPnl >= 0
+                  ? '+'
+                  : ''
+              }${h.netPnl.toFixed(2)}$
+            </b>
+          </td>
+        `;
 
-      tb.appendChild(tr);
-    });
+        tb.appendChild(tr);
+      }
+    );
 
-  const wr=
+  const wr =
     state.botHistory.length
-      ? w/state.botHistory.length*100
+      ? w /
+        state.botHistory.length *
+        100
       : 0;
 
-  if($('botStatWinRate')){
-    $('botStatWinRate').textContent=
-      wr.toFixed(1)+'%';
+  if ($('botStatWinRate')) {
+    $('botStatWinRate').textContent =
+      wr.toFixed(1) + '%';
   }
 
-  if($('botStatTotalPnl')){
+  if ($('botStatTotalPnl')) {
 
-    $('botStatTotalPnl').textContent=
-      (pnl>=0?'+':'')+
-      pnl.toFixed(2)+
+    $('botStatTotalPnl').textContent =
+      (pnl >= 0 ? '+' : '') +
+      pnl.toFixed(2) +
       ' $';
 
-    $('botStatTotalPnl').className=
-      `val ${pnl>=0?'bull':'bear'}`;
+    $('botStatTotalPnl').className =
+      `val ${
+        pnl >= 0
+          ? 'bull'
+          : 'bear'
+      }`;
   }
 }
 
 
-/* =========================================================
-   PAPER TRADING UI
-========================================================= */
+// ============================================================
+// PAPER TRADING UI
+// ============================================================
 
-function updatePaperUI(){
+function updatePaperUI() {
 
-  if($('paperBalance')){
+  if ($('paperBalance')) {
 
-    $('paperBalance').textContent=
+    $('paperBalance').textContent =
       state.paperBalance.toLocaleString(
         'en-US',
         {
           minimumFractionDigits:2,
           maximumFractionDigits:2
         }
-      )+
-      ' $';
+      ) + ' $';
   }
 
-  if($('posCount')){
-    $('posCount').textContent=
+  if ($('posCount')) {
+    $('posCount').textContent =
       state.positions.length;
   }
 
-  if($('botStatTotalFees')){
+  if ($('botStatTotalFees')) {
 
-    $('botStatTotalFees').textContent=
-      state.totalFeesPaid.toFixed(2)+
+    $('botStatTotalFees').textContent =
+      state.totalFeesPaid.toFixed(2) +
       ' $';
   }
 
-  const list=$('positionsList');
+  const list =
+    $('positionsList');
 
-  if(!list)return;
+  if (!list) return;
 
-  if(!state.positions.length){
+  if (!state.positions.length) {
 
-    list.innerHTML=
+    list.innerHTML =
       '<div class="empty-note">Brak aktywnych pozycji</div>';
 
     return;
   }
 
-  list.innerHTML='';
+  list.innerHTML = '';
 
-  state.positions.forEach(pos=>{
+  state.positions.forEach(
+    pos => {
 
-    const p=
-      state.marketPrices[pos.symbol] ||
-      pos.entryPrice;
+      const p =
+        state.marketPrices[pos.symbol] ||
+        pos.entryPrice;
 
-    const raw=
-      pos.type==='LONG'
-        ? (p-pos.entryPrice)*pos.size
-        : (pos.entryPrice-p)*pos.size;
+      const raw =
+        pos.type === 'LONG'
+          ? (p - pos.entryPrice) *
+            pos.size
+          : (pos.entryPrice - p) *
+            pos.size;
 
-    const exitFee=
-      p*
-      pos.size*
-      num('feeRate',.05)/100;
+      const exitFee =
+        p *
+        pos.size *
+        num('feeRate', .05) /
+        100;
 
-    const est=
-      raw-
-      pos.entryFee-
-      exitFee;
+      const est =
+        raw -
+        pos.entryFee -
+        exitFee;
 
-    const el=
-      document.createElement('div');
+      const el =
+        document.createElement('div');
 
-    el.className='pos-item';
+      el.className =
+        'pos-item';
 
-    el.innerHTML=`
+      el.innerHTML = `
+        <div class="pos-header">
 
-      <div class="pos-header">
+          <span class="${
+            pos.type === 'LONG'
+              ? 'bull'
+              : 'bear'
+          }">
+            ${pos.type}
+            ${esc(pos.symbol)}
+            ${pos.leverage}x
+            ${pos.isAuto ? '🤖' : ''}
+          </span>
 
-        <span class="${pos.type==='LONG'?'bull':'bear'}">
+          <span class="${
+            est >= 0
+              ? 'bull'
+              : 'bear'
+          }">
+            ${
+              est >= 0
+                ? '+'
+                : ''
+            }${est.toFixed(2)}$
+          </span>
 
-          ${pos.type}
-          ${esc(pos.symbol)}
-          ${pos.leverage}x
-          ${pos.isAuto?'🤖':''}
+        </div>
 
-        </span>
+        <div class="pos-details">
+          <span>
+            Entry ${pos.entryPrice.toFixed(2)}
+            • Akt ${p.toFixed(2)}
+          </span>
+        </div>
 
-        <span class="${est>=0?'bull':'bear'}">
+        <div class="pos-details">
+          <span>
+            SL ${pos.slPrice.toFixed(2)}
+            • TP ${pos.tpPrice.toFixed(2)}
+          </span>
+        </div>
 
-          ${est>=0?'+':''}
-          ${est.toFixed(2)}$
+        <div class="close-row">
+          <button
+            class="btn-close"
+            data-id="${pos.id}"
+            type="button"
+          >
+            Zamknij
+          </button>
+        </div>
+      `;
 
-        </span>
-
-      </div>
-
-      <div class="pos-details">
-
-        <span>
-          Entry ${pos.entryPrice.toFixed(2)}
-          • Akt ${p.toFixed(2)}
-        </span>
-
-      </div>
-
-      <div class="pos-details">
-
-        <span>
-          SL ${pos.slPrice.toFixed(2)}
-          • TP ${pos.tpPrice.toFixed(2)}
-        </span>
-
-      </div>
-
-      <div class="close-row">
-
-        <button
-          class="btn-close"
-          data-id="${pos.id}"
-          type="button"
-        >
-          Zamknij
-        </button>
-
-      </div>
-    `;
-
-    list.appendChild(el);
-  });
+      list.appendChild(el);
+    }
+  );
 
   list
     .querySelectorAll('.btn-close')
     .forEach(
-      b=>{
-        b.onclick=()=>
-          closePosition(
-            Number(b.dataset.id)
-          );
+      b => {
+
+        b.onclick =
+          () =>
+            closePosition(
+              Number(
+                b.dataset.id
+              )
+            );
       }
     );
 }
 
 
-/* =========================================================
-   TELEGRAM
-========================================================= */
+// ============================================================
+// TELEGRAM
+// ============================================================
 
-async function sendTelegram(text){
+async function sendTelegram(text) {
 
-  const chatId=
+  const chatId =
     $('tgChatId')?.value.trim();
 
-  if(!chatId)return false;
+  if (!chatId) {
+    return false;
+  }
 
-  const r=
+  const r =
     await fetch(
       '/api/telegram',
       {
@@ -1409,13 +1716,16 @@ async function sendTelegram(text){
       }
     );
 
-  if(!r.ok){
+  if (!r.ok) {
+
+    const data =
+      await r.json()
+        .catch(
+          () => ({})
+        );
 
     throw new Error(
-      (
-        await r.json()
-          .catch(()=>({}))
-      ).error ||
+      data.error ||
       'Telegram error'
     );
   }
@@ -1423,628 +1733,585 @@ async function sendTelegram(text){
   return true;
 }
 
+async function testTelegram() {
 
-async function testTelegram(){
-
-  const chat=
+  const chat =
     $('tgChatId')?.value.trim();
 
-  if(!chat){
-
-    alert(
+  if (!chat) {
+    return alert(
       'Wpisz Chat ID.'
     );
-
-    return;
   }
 
-  $('tgStatusLabel').textContent=
+  $('tgStatusLabel').textContent =
     'Testowanie…';
 
-  try{
+  try {
 
     await sendTelegram(
       '<b>⚡ Market Pulse</b>\nPołączenie z Telegramem działa.'
     );
 
-    $('tgStatusLabel').textContent=
+    $('tgStatusLabel').textContent =
       'Aktywny';
 
-    $('tgStatusLabel').className=
+    $('tgStatusLabel').className =
       'bull';
 
-  }catch(e){
+  } catch (e) {
 
-    $('tgStatusLabel').textContent=
+    $('tgStatusLabel').textContent =
       e.message;
 
-    $('tgStatusLabel').className=
+    $('tgStatusLabel').className =
       'bear';
   }
 }
 
 
-/* =========================================================
-   OPEN POSITION
-   LONG = ASK
-   SHORT = BID
-========================================================= */
+// ============================================================
+// POSITIONS
+// ============================================================
 
 function openPositionForSymbol(
   symbol,
   type,
-  customPrice=null,
-  customKlines=null,
-  isAuto=false
-){
+  customPrice = null,
+  customKlines = null,
+  isAuto = false
+) {
 
-  const margin=
+  const margin =
     isAuto
       ? num('botAlloc',500)
       : num('tradeAmount',1000);
 
-  const lev=
+  const lev =
     Math.max(
       1,
       Math.round(
-        num('tradeLeverage',2)
+        num(
+          'tradeLeverage',
+          2
+        )
       )
     );
 
-  const slM=
-    num('tradeSL',2);
+  const slM =
+    num(
+      'tradeSL',
+      2
+    );
 
-  const tpM=
-    num('tradeTP',2.5);
+  const tpM =
+    num(
+      'tradeTP',
+      2.5
+    );
 
-  const fee=
-    num('feeRate',.05)/100;
+  const fee =
+    num(
+      'feeRate',
+      .05
+    ) / 100;
 
-  const slip=
-    num('slippageRate',.03)/100;
+  const slip =
+    num(
+      'slippageRate',
+      .03
+    ) / 100;
 
-
-  if(
-    margin<=0 ||
-    margin>state.paperBalance
-  ){
+  if (
+    margin <= 0 ||
+    margin > state.paperBalance
+  ) {
 
     return logBot(
       `⚠️ Brak salda na ${symbol}`
     );
   }
 
+  const base =
+    customPrice ||
+    state.marketPrices[symbol] ||
+    state.currentPrice;
 
-  /*
-   * REALNY PRICE DLA PAPER TRADINGU
-   *
-   * LONG  -> ASK
-   * SHORT -> BID
-   *
-   * customPrice jest używany przez backtest/
-   * auto trader tylko wtedy, kiedy świadomie
-   * przekazuje własną cenę.
-   */
+  if (!base) return;
 
-  const q=
-    state.quotes[symbol];
+  const entry =
+    type === 'LONG'
+      ? base * (1 + slip)
+      : base * (1 - slip);
 
-  let base;
+  const vol =
+    margin * lev;
 
-  if(customPrice!=null){
+  const qty =
+    vol / entry;
 
-    base=customPrice;
+  const entryFee =
+    vol * fee;
 
-  }else if(q){
-
-    base=
-      type==='LONG'
-        ? q.ask
-        : q.bid;
-
-  }else{
-
-    base=
-      state.marketPrices[symbol] ||
-      state.currentPrice;
-  }
-
-
-  if(
-    !Number.isFinite(base) ||
-    base<=0
-  ){
-
-    return logBot(
-      `⚠️ Brak ceny ${symbol}`
-    );
-  }
-
-
-  /*
-   * Dodatkowy slippage.
-   */
-
-  const entry=
-    type==='LONG'
-      ? base*(1+slip)
-      : base*(1-slip);
-
-
-  const vol=
-    margin*lev;
-
-  const qty=
-    vol/entry;
-
-  const entryFee=
-    vol*fee;
-
-
-  const ka=
+  const ka =
     customKlines ||
     state.klines;
 
-  const a=
+  const a =
     atr(ka);
 
-  const curAtr=
+  const curAtr =
     a.at(-1) ||
-    entry*.01;
+    entry * .01;
 
-
-  const pos={
-
+  const pos = {
     id:
-      Date.now()+
+      Date.now() +
       Math.floor(
-        Math.random()*1000
+        Math.random() * 1000
       ),
 
     symbol,
     type,
-
     margin,
     leverage:lev,
-
     size:qty,
 
     entryPrice:entry,
 
     slPrice:
-      type==='LONG'
-        ? entry-curAtr*slM
-        : entry+curAtr*slM,
+      type === 'LONG'
+        ? entry - curAtr * slM
+        : entry + curAtr * slM,
 
     tpPrice:
-      type==='LONG'
-        ? entry+curAtr*tpM
-        : entry-curAtr*tpM,
+      type === 'LONG'
+        ? entry + curAtr * tpM
+        : entry - curAtr * tpM,
 
     entryFee,
 
     isAuto,
 
     slippageCost:
-      Math.abs(entry-base)*qty
+      Math.abs(
+        entry - base
+      ) * qty
   };
 
+  state.paperBalance -=
+    margin + entryFee;
 
-  state.paperBalance-=
-    margin+
-    entryFee;
-
-  state.totalFeesPaid+=
+  state.totalFeesPaid +=
     entryFee;
 
   state.positions.push(pos);
 
   persist();
-
   updatePaperUI();
 
   logBot(
-    `OTWARTO ${type} ${symbol} @ ${entry.toFixed(2)}$ • fee ${entryFee.toFixed(2)}${isAuto?' • AUTO':''}`
+    `OTWARTO ${type} ${symbol} @ ${entry.toFixed(2)}$ • fee ${entryFee.toFixed(2)}${isAuto ? ' • AUTO' : ''}`
   );
 
-
   sendTelegram(
-    `<b>🚀 OTWARTO ${type}</b> ${symbol}\n`+
-    `Cena: ${entry.toFixed(2)}$\n`+
-    `Margin: ${margin.toFixed(2)}$\n`+
-    `Fee: ${entryFee.toFixed(2)}$`
-  ).catch(()=>{});
+    `<b>🚀 OTWARTO ${type}</b> ${symbol}\nCena: ${entry.toFixed(2)}$\nMargin: ${margin.toFixed(2)}$\nFee: ${entryFee.toFixed(2)}$`
+  ).catch(() => {});
 }
 
+function closePosition(id) {
 
-/* =========================================================
-   CLOSE POSITION
-========================================================= */
-
-function closePosition(id){
-
-  const i=
+  const i =
     state.positions.findIndex(
-      p=>p.id===id
+      p => p.id === id
     );
 
-  if(i<0)return;
+  if (i < 0) return;
 
-  const pos=
+  const pos =
     state.positions[i];
 
-  /*
-   * Przy zamykaniu również używamy
-   * prawdziwego Bid/Ask.
-   *
-   * LONG zamykamy po BID.
-   * SHORT zamykamy po ASK.
-   */
+  const raw =
+    state.marketPrices[pos.symbol] ||
+    pos.entryPrice;
 
-  const q=
-    state.quotes[pos.symbol];
+  const slip =
+    num(
+      'slippageRate',
+      .03
+    ) / 100;
 
-  let raw;
+  const fee =
+    num(
+      'feeRate',
+      .05
+    ) / 100;
 
-  if(q){
+  const exit =
+    pos.type === 'LONG'
+      ? raw * (1 - slip)
+      : raw * (1 + slip);
 
-    raw=
-      pos.type==='LONG'
-        ? q.bid
-        : q.ask;
+  const exitVol =
+    pos.size * exit;
 
-  }else{
+  const exitFee =
+    exitVol * fee;
 
-    raw=
-      state.marketPrices[pos.symbol] ||
-      pos.entryPrice;
-  }
+  const rawPnl =
+    pos.type === 'LONG'
+      ? (exit - pos.entryPrice) *
+        pos.size
+      : (pos.entryPrice - exit) *
+        pos.size;
 
-
-  const slip=
-    num('slippageRate',.03)/100;
-
-  const fee=
-    num('feeRate',.05)/100;
-
-
-  const exit=
-    pos.type==='LONG'
-      ? raw*(1-slip)
-      : raw*(1+slip);
-
-
-  const exitVol=
-    pos.size*exit;
-
-  const exitFee=
-    exitVol*fee;
-
-
-  const rawPnl=
-    pos.type==='LONG'
-      ? (exit-pos.entryPrice)*pos.size
-      : (pos.entryPrice-exit)*pos.size;
-
-
-  const net=
-    rawPnl-
-    pos.entryFee-
+  const net =
+    rawPnl -
+    pos.entryFee -
     exitFee;
 
+  state.paperBalance +=
+    pos.margin + net;
 
-  state.paperBalance+=
-    pos.margin+
-    net;
-
-  state.totalFeesPaid+=
+  state.totalFeesPaid +=
     exitFee;
 
   state.positions.splice(i,1);
 
-
-  if(pos.isAuto){
+  if (pos.isAuto) {
 
     state.botHistory.unshift({
-
       symbol:pos.symbol,
-
       type:pos.type,
 
       fees:
-        pos.entryFee+
+        pos.entryFee +
         exitFee,
 
       slippage:
-        pos.slippageCost+
-        Math.abs(exit-raw)*
-        pos.size,
+        pos.slippageCost +
+        Math.abs(
+          exit - raw
+        ) * pos.size,
 
       netPnl:net
     });
   }
-
 
   persist();
 
   updateBotHistoryUI();
   updatePaperUI();
 
-
   logBot(
     `ZAMKNIĘTO ${pos.symbol} • Net PnL ${net.toFixed(2)}$`
   );
 
-
   sendTelegram(
-    `<b>🏁 ZAMKNIĘTO ${pos.type}</b> ${pos.symbol}\n`+
-    `Net PnL: ${net.toFixed(2)}$`
-  ).catch(()=>{});
+    `<b>🏁 ZAMKNIĘTO ${pos.type}</b> ${pos.symbol}\nNet PnL: ${net.toFixed(2)}$`
+  ).catch(() => {});
 }
 
+function checkPositions() {
 
-/* =========================================================
-   POSITION CHECK
-========================================================= */
+  const ids = [];
 
-function checkPositions(){
+  state.positions.forEach(
+    p => {
 
-  const ids=[];
+      const x =
+        state.marketPrices[p.symbol];
 
-  state.positions.forEach(p=>{
+      if (!x) return;
 
-    /*
-     * SL/TP sprawdzamy na MID.
-     * Dzięki temu nie zamykamy pozycji
-     * wyłącznie przez kosmetyczne zmiany spreadu.
-     */
+      const hit =
+        p.type === 'LONG'
+          ? (
+              x <= p.slPrice ||
+              x >= p.tpPrice
+            )
+          : (
+              x >= p.slPrice ||
+              x <= p.tpPrice
+            );
 
-    const x=
-      state.marketPrices[p.symbol];
-
-    if(!x)return;
-
-    if(
-      p.type==='LONG'
-        ? (
-            x<=p.slPrice ||
-            x>=p.tpPrice
-          )
-        : (
-            x>=p.slPrice ||
-            x<=p.tpPrice
-          )
-    ){
-
-      ids.push(p.id);
-    }
-  });
-
-  ids.forEach(closePosition);
-}
-
-
-/* =========================================================
-   MARKET PRICES
-========================================================= */
-
-async function updateMarketPrices(){
-
-  /*
-   * Ceny live pochodzą z WebSocket.
-   * REST ticker służy tutaj tylko do
-   * procentowej zmiany 24h.
-   */
-
-  try{
-
-    for(const a of ASSETS){
-
-      const q=
-        state.quotes[a.sym];
-
-      if(
-        q &&
-        Number.isFinite(q.mid)
-      ){
-
-        state.marketPrices[a.sym]=
-          q.mid;
+      if (hit) {
+        ids.push(p.id);
       }
     }
+  );
 
-    /*
-     * Pobieramy tylko 24h statistics.
-     * Nie używamy tego do ceny.
-     */
+  ids.forEach(
+    closePosition
+  );
+}
 
-    const tickers=
+
+// ============================================================
+// MARKET PRICES
+// ============================================================
+
+async function updateMarketPrices() {
+
+  try {
+
+    const tickers =
       await fetchTickers();
 
-    if(Array.isArray(tickers)){
+    if (!Array.isArray(tickers)) {
 
-      const wanted=
-        new Set(
-          ASSETS.map(
-            a=>a.sym
-          )
+      console.error(
+        'Binance ticker response:',
+        tickers
+      );
+
+      throw new Error(
+        'Ticker response is not an array'
+      );
+    }
+
+    const wanted =
+      new Set(
+        ASSETS.map(
+          a => a.sym
+        )
+      );
+
+    for (const t of tickers) {
+
+      if (
+        !wanted.has(
+          t.symbol
+        )
+      ) {
+        continue;
+      }
+
+      const price =
+        Number(
+          t.lastPrice
         );
 
-      tickers.forEach(t=>{
+      if (
+        Number.isFinite(price)
+      ) {
 
-        if(!wanted.has(t.symbol)){
-          return;
-        }
+        state.marketPrices[
+          t.symbol
+        ] = price;
+      }
 
-        const el=
-          $('chg-'+t.symbol);
+      const el =
+        $('chg-' + t.symbol);
 
-        if(!el)return;
+      if (el) {
 
-        const pct=
+        const pct =
           Number(
             t.priceChangePercent
           );
 
-        if(!Number.isFinite(pct)){
-          return;
+        if (
+          Number.isFinite(pct)
+        ) {
+
+          el.textContent =
+            (pct >= 0 ? '+' : '') +
+            pct.toFixed(2) +
+            '%';
+
+          el.className =
+            `chg ${
+              pct >= 0
+                ? 'up'
+                : 'down'
+            }`;
         }
+      }
+    }
 
-        el.textContent=
-          (pct>=0?'+':'')+
-          pct.toFixed(2)+
-          '%';
+    // WebSocket BID/ASK ma priorytet
+    const q =
+      state.quotes[state.symbol];
 
-        el.className=
-          `chg ${pct>=0?'up':'down'}`;
-      });
+    if (q) {
+
+      state.bidPrice =
+        q.bid;
+
+      state.askPrice =
+        q.ask;
+
+      state.currentPrice =
+        q.mid;
     }
 
     checkPositions();
     updatePaperUI();
 
-  }catch(e){
+  } catch (e) {
 
-    /*
-     * Nie wyświetlamy już fałszywego
-     * błędu o cenach, ponieważ live
-     * ceny mogą normalnie działać
-     * przez WebSocket.
-     */
-
-    console.warn(
-      '24h ticker update failed:',
+    console.error(
+      'updateMarketPrices() error:',
       e
+    );
+
+    logBot(
+      '⚠️ Nie udało się odświeżyć listy aktywów.'
     );
   }
 }
 
 
-/* =========================================================
-   LOAD CHART + DATA
-========================================================= */
+// ============================================================
+// LOAD CURRENT MARKET
+// ============================================================
 
-async function loadAll(){
+async function loadAll() {
 
   setStatus(
     '',
     'pobieranie danych…'
   );
 
-  try{
+  try {
 
-    const[
+    const [
       klines,
       t
-    ]=
-      await Promise.all([
-        fetchKlines(
-          state.symbol,
-          state.tf,
-          500
-        ),
+    ] = await Promise.all([
+      fetchKlines(
+        state.symbol,
+        state.tf,
+        500
+      ),
+      fetchTicker(
+        state.symbol
+      )
+    ]);
 
-        fetchTicker(
-          state.symbol
-        )
-      ]);
+    if (
+      !Array.isArray(klines) ||
+      !klines.length
+    ) {
+      throw new Error(
+        'Brak świec Binance'
+      );
+    }
 
+    if (
+      !t ||
+      !t.lastPrice
+    ) {
+      throw new Error(
+        'Brak tickera Binance'
+      );
+    }
 
-    state.klines=
+    state.klines =
       klines;
 
-
-    const c=
+    const c =
       klines.map(
-        k=>+k[4]
+        k => +k[4]
       );
 
-    const e20=
+    const e20 =
       ema(c,20);
 
-    const e200=
+    const e200 =
       ema(c,200);
 
-    const ra=
+    const ra =
       rsi(c);
 
-    const m=
+    const m =
       macd(c);
 
-
-    const asset=
+    const asset =
       ASSETS.find(
-        a=>a.sym===state.symbol
+        a =>
+          a.sym ===
+          state.symbol
       );
 
-
-    state.lastTradePrice=
+    state.lastTradePrice =
       +t.lastPrice;
 
-    /*
-     * REST lastPrice jest tylko
-     * fallbackiem.
-     */
+    state.marketPrices[
+      state.symbol
+    ] =
+      state.lastTradePrice;
 
-    if(
-      !state.quotes[state.symbol]
-    ){
+    if ($('curSymName')) {
 
-      state.marketPrices[state.symbol]=
+      $('curSymName').textContent =
+        asset
+          ? `${asset.label} / ${asset.name}`
+          : state.symbol;
+    }
+
+    const q =
+      state.quotes[
+        state.symbol
+      ];
+
+    if (q) {
+
+      state.bidPrice =
+        q.bid;
+
+      state.askPrice =
+        q.ask;
+
+      state.currentPrice =
+        q.mid;
+
+    } else {
+
+      state.currentPrice =
         state.lastTradePrice;
-
-      state.currentPrice=
-        state.lastTradePrice;
     }
-
-
-    if($('curSymName') && asset){
-
-      $('curSymName').textContent=
-        `${asset.label} / ${asset.name}`;
-    }
-
-
-    const q=
-      state.quotes[state.symbol];
-
-    if(q){
-
-      state.bidPrice=q.bid;
-      state.askPrice=q.ask;
-      state.currentPrice=q.mid;
-    }
-
 
     renderLiveQuote();
 
+    const pct =
+      Number(
+        t.priceChangePercent
+      );
 
-    const pct=
-      +t.priceChangePercent;
+    if ($('curChange')) {
 
-
-    if($('curChange')){
-
-      $('curChange').textContent=
-        (pct>=0?'▲ +':'▼ ')+
-        pct.toFixed(2)+
+      $('curChange').textContent =
+        (
+          pct >= 0
+            ? '▲ +'
+            : '▼ '
+        ) +
+        pct.toFixed(2) +
         '% (24h)';
 
-      $('curChange').className=
-        `change ${pct>=0?'up':'down'}`;
+      $('curChange').className =
+        `change ${
+          pct >= 0
+            ? 'up'
+            : 'down'
+        }`;
     }
-
 
     lineChart(
       'priceCanvas',
-      [c,e20,e200],
+      [
+        c,
+        e20,
+        e200
+      ],
       [
         '#E8ECF1',
         '#D9A441',
         '#E85D5D'
       ]
     );
-
 
     drawRsi(ra);
 
@@ -2054,34 +2321,31 @@ async function loadAll(){
       m.signalLine
     );
 
+    if ($('rsiVal')) {
 
-    if($('rsiVal')){
-
-      $('rsiVal').textContent=
+      $('rsiVal').textContent =
         ra.at(-1)?.toFixed(1) ||
         '—';
     }
 
+    if ($('macdVal')) {
 
-    if($('macdVal')){
-
-      $('macdVal').textContent=
-        m.hist.at(-1)==null
+      $('macdVal').textContent =
+        m.hist.at(-1) == null
           ? '—'
           :
             (
-              m.hist.at(-1)>=0
+              m.hist.at(-1) >= 0
                 ? '+'
                 : ''
-            )+
+            ) +
             m.hist.at(-1)
               .toFixed(4);
     }
 
-
-    state.signal=
+    state.signal =
       computeSignalAt(
-        c.length-1,
+        c.length - 1,
         c,
         e20,
         e200,
@@ -2089,20 +2353,21 @@ async function loadAll(){
         m
       );
 
-
     renderSignal(
       state.signal
     );
-
 
     setStatus(
       'live',
       'połączono • Binance'
     );
 
-  }catch(e){
+  } catch (e) {
 
-    console.error(e);
+    console.error(
+      'loadAll() error:',
+      e
+    );
 
     setStatus(
       'err',
@@ -2110,65 +2375,63 @@ async function loadAll(){
     );
   }
 
-
   await updateMarketPrices();
 
-
-  if(state.multiBotActive){
-
+  if (
+    state.multiBotActive
+  ) {
     runMultiCoinAutoTrader();
   }
 }
 
 
-/* =========================================================
-   STATUS
-========================================================= */
+// ============================================================
+// STATUS
+// ============================================================
 
 function setStatus(
   mode,
   text
-){
+) {
 
-  if($('statusDot')){
+  if ($('statusDot')) {
 
-    $('statusDot').className=
-      'dot'+
+    $('statusDot').className =
+      'dot' +
       (
-        mode==='live'
+        mode === 'live'
           ? ' live'
-          : mode==='err'
+          : mode === 'err'
             ? ' err'
             : ''
       );
   }
 
-  if($('statusText')){
-
-    $('statusText').textContent=
+  if ($('statusText')) {
+    $('statusText').textContent =
       text;
   }
 }
 
 
-/* =========================================================
-   MULTI COIN AUTO TRADER
-========================================================= */
+// ============================================================
+// MULTI COIN AUTO TRADER
+// ============================================================
 
-async function runMultiCoinAutoTrader(){
+async function runMultiCoinAutoTrader() {
 
-  if(
+  if (
     !state.multiBotActive ||
     state.scanning
-  ){
+  ) {
     return;
   }
 
-  state.scanning=true;
+  state.scanning = true;
 
-  try{
+  try {
 
-    const max=
+    const max =
       Math.max(
         1,
         Math.min(
@@ -2182,42 +2445,47 @@ async function runMultiCoinAutoTrader(){
         )
       );
 
-    const mtf=
-      $('botMtfMode')?.value===
+    const mtf =
+      $('botMtfMode')?.value ===
       'enabled';
 
+    if ($('botStatMarkets')) {
 
-    if($('botStatMarkets')){
-
-      $('botStatMarkets').textContent=
+      $('botStatMarkets').textContent =
         `${ASSETS.length} / ${ASSETS.length}`;
     }
 
+    for (
+      const a of ASSETS
+    ) {
 
-    for(const a of ASSETS){
-
-      if(
-        !state.multiBotActive ||
-        state.positions.filter(
-          p=>p.isAuto
-        ).length>=max
-      ){
+      if (
+        !state.multiBotActive
+      ) {
         break;
       }
 
+      if (
+        state.positions.filter(
+          p => p.isAuto
+        ).length >= max
+      ) {
+        break;
+      }
 
-      if(
+      if (
         state.positions.some(
-          p=>p.symbol===a.sym
+          p =>
+            p.symbol ===
+            a.sym
         )
-      ){
+      ) {
         continue;
       }
 
+      try {
 
-      try{
-
-        const k15=
+        const k15 =
           await fetchKlines(
             a.sym,
             mtf
@@ -2226,221 +2494,195 @@ async function runMultiCoinAutoTrader(){
             220
           );
 
-
-        const c=
+        const c =
           k15.map(
-            k=>+k[4]
+            k => +k[4]
           );
 
+        const sig =
+          computeSignalAt(
+            c.length - 1,
+            c,
+            ema(c,20),
+            ema(c,200),
+            rsi(c),
+            macd(c)
+          );
 
-        let sig;
+        if (mtf) {
 
-
-        if(mtf){
-
-          const k1=
+          const k1 =
             await fetchKlines(
               a.sym,
               '1h',
               220
             );
 
-          const c1=
+          const c1 =
             k1.map(
-              k=>+k[4]
+              k => +k[4]
             );
 
-          const e1=
+          const e1 =
             ema(
               c1,
               200
             ).at(-1);
 
-
-          sig=
-            computeSignalAt(
-              c.length-1,
-              c,
-              ema(c,20),
-              ema(c,200),
-              rsi(c),
-              macd(c)
-            );
-
-
-          /*
-           * AUTO TRADER korzysta z bieżącego
-           * BID/ASK z WebSocketa.
-           */
-
-          if(
-            sig.verdict==='BUY' &&
-            c1.at(-1)>e1
-          ){
-
-            const q=
-              state.quotes[a.sym];
+          if (
+            sig.verdict === 'BUY' &&
+            c1.at(-1) > e1
+          ) {
 
             openPositionForSymbol(
               a.sym,
               'LONG',
-              q?.ask ?? c.at(-1),
+              c.at(-1),
               k15,
               true
             );
 
-          }else if(
-            sig.verdict==='SELL' &&
-            c1.at(-1)<e1
-          ){
-
-            const q=
-              state.quotes[a.sym];
+          } else if (
+            sig.verdict === 'SELL' &&
+            c1.at(-1) < e1
+          ) {
 
             openPositionForSymbol(
               a.sym,
               'SHORT',
-              q?.bid ?? c.at(-1),
+              c.at(-1),
               k15,
               true
             );
           }
 
-        }else{
+        } else {
 
-          sig=
-            computeSignalAt(
-              c.length-1,
-              c,
-              ema(c,20),
-              ema(c,200),
-              rsi(c),
-              macd(c)
-            );
-
-
-          if(
-            sig.verdict==='BUY'
-          ){
-
-            const q=
-              state.quotes[a.sym];
+          if (
+            sig.verdict ===
+            'BUY'
+          ) {
 
             openPositionForSymbol(
               a.sym,
               'LONG',
-              q?.ask ?? c.at(-1),
+              c.at(-1),
               k15,
               true
             );
-
           }
 
-          if(
-            sig.verdict==='SELL'
-          ){
-
-            const q=
-              state.quotes[a.sym];
+          if (
+            sig.verdict ===
+            'SELL'
+          ) {
 
             openPositionForSymbol(
               a.sym,
               'SHORT',
-              q?.bid ?? c.at(-1),
+              c.at(-1),
               k15,
               true
             );
           }
         }
 
-      }catch{
+      } catch (e) {
+        console.warn(
+          `Auto trader ${a.sym}:`,
+          e
+        );
 
         continue;
       }
     }
 
-  }finally{
+  } finally {
 
-    state.scanning=false;
+    state.scanning =
+      false;
   }
 }
 
 
-/* =========================================================
-   BACKTEST
-========================================================= */
+// ============================================================
+// BACKTEST
+// ============================================================
 
-function runBacktest(){
+function runBacktest() {
 
-  if(
-    state.klines.length<220
-  ){
+  if (
+    state.klines.length <
+    220
+  ) {
 
-    $('backtestResults').textContent=
-      'Za mało danych.';
+    if ($('backtestResults')) {
+
+      $('backtestResults').textContent =
+        'Za mało danych.';
+    }
 
     return;
   }
 
-
-  const c=
+  const c =
     state.klines.map(
-      k=>+k[4]
+      k => +k[4]
     );
 
-  const e20=
+  const e20 =
     ema(c,20);
 
-  const e200=
+  const e200 =
     ema(c,200);
 
-  const ra=
+  const ra =
     rsi(c);
 
-  const m=
+  const m =
     macd(c);
 
-  const aa=
-    atr(state.klines);
+  const aa =
+    atr(
+      state.klines
+    );
 
-  const slM=
+  const slM =
     num(
       'tradeSL',
       2
     );
 
-  const tpM=
+  const tpM =
     num(
       'tradeTP',
       2.5
     );
 
-  const fee=
+  const fee =
     num(
       'feeRate',
       .05
-    )/100;
+    ) / 100;
 
-  const slip=
+  const slip =
     num(
       'slippageRate',
       .03
-    )/100;
+    ) / 100;
 
+  let trades = 0;
+  let wins = 0;
+  let net = 0;
+  let fees = 0;
 
-  let trades=0;
-  let wins=0;
-  let net=0;
-  let fees=0;
-
-
-  for(
-    let i=200;
-    i<c.length-1;
+  for (
+    let i = 200;
+    i < c.length - 1;
     i++
-  ){
+  ) {
 
-    const s=
+    const s =
       computeSignalAt(
         i,
         c,
@@ -2450,163 +2692,169 @@ function runBacktest(){
         m
       );
 
-
-    if(
-      s.verdict==='HOLD'
-    ){
+    if (
+      s.verdict ===
+      'HOLD'
+    ) {
       continue;
     }
 
-
-    const type=
-      s.verdict==='BUY'
+    const type =
+      s.verdict === 'BUY'
         ? 'LONG'
         : 'SHORT';
 
+    const entry =
+      type === 'LONG'
+        ? c[i] * (1 + slip)
+        : c[i] * (1 - slip);
 
-    const entry=
-      type==='LONG'
-        ? c[i]*(1+slip)
-        : c[i]*(1-slip);
-
-
-    const a=
+    const a =
       aa[i] ||
-      entry*.01;
+      entry * .01;
 
+    const sl =
+      type === 'LONG'
+        ? entry - a * slM
+        : entry + a * slM;
 
-    const sl=
-      type==='LONG'
-        ? entry-a*slM
-        : entry+a*slM;
+    const tp =
+      type === 'LONG'
+        ? entry + a * tpM
+        : entry - a * tpM;
 
-
-    const tp=
-      type==='LONG'
-        ? entry+a*tpM
-        : entry-a*tpM;
-
-
-    for(
-      let j=i+1;
-      j<c.length;
+    for (
+      let j = i + 1;
+      j < c.length;
       j++
-    ){
+    ) {
 
-      const hi=
+      const hi =
         +state.klines[j][2];
 
-      const lo=
+      const lo =
         +state.klines[j][3];
 
-      let exit=null;
+      let exit = null;
 
+      if (
+        type === 'LONG'
+      ) {
 
-      if(type==='LONG'){
+        if (lo <= sl) {
 
-        if(lo<=sl){
+          exit =
+            sl * (1 - slip);
 
-          exit=
-            sl*(1-slip);
+        } else if (hi >= tp) {
 
-        }else if(hi>=tp){
-
-          exit=
-            tp*(1-slip);
+          exit =
+            tp * (1 - slip);
 
           wins++;
         }
 
-      }else{
+      } else {
 
-        if(hi>=sl){
+        if (hi >= sl) {
 
-          exit=
-            sl*(1+slip);
+          exit =
+            sl * (1 + slip);
 
-        }else if(lo<=tp){
+        } else if (lo <= tp) {
 
-          exit=
-            tp*(1+slip);
+          exit =
+            tp * (1 + slip);
 
           wins++;
         }
       }
 
-
-      if(exit!=null){
+      if (
+        exit != null
+      ) {
 
         trades++;
 
-        const r=
-          type==='LONG'
-            ? (exit-entry)/entry
-            : (entry-exit)/entry;
+        const r =
+          type === 'LONG'
+            ? (exit - entry) /
+              entry
+            : (entry - exit) /
+              entry;
 
-        const fc=
-          fee*2;
+        const fc =
+          fee * 2;
 
-        net+=
-          r-fc;
+        net +=
+          r - fc;
 
-        fees+=fc;
+        fees += fc;
 
-        i=j;
+        i = j;
 
         break;
       }
     }
   }
 
-
-  const wr=
+  const wr =
     trades
-      ? wins/trades*100
+      ? wins / trades * 100
       : 0;
 
+  if ($('backtestResults')) {
 
-  $('backtestResults').innerHTML=`
+    $('backtestResults').innerHTML = `
+      <div>
+        <b>Wynik:</b>
+      </div>
 
-    <div>
-      <b>Wynik:</b>
-    </div>
+      <div>
+        Transakcje:
+        <b>${trades}</b>
+      </div>
 
-    <div>
-      Transakcje:
-      <b>${trades}</b>
-    </div>
+      <div>
+        Win rate:
+        <b class="${
+          wr >= 45
+            ? 'bull'
+            : 'bear'
+        }">
+          ${wr.toFixed(1)}%
+        </b>
+      </div>
 
-    <div>
-      Win rate:
-      <b class="${wr>=45?'bull':'bear'}">
-        ${wr.toFixed(1)}%
-      </b>
-    </div>
+      <div>
+        Fees:
+        <b class="gold">
+          ${(fees * 100).toFixed(2)}%
+        </b>
+      </div>
 
-    <div>
-      Fees:
-      <b class="gold">
-        ${(fees*100).toFixed(2)}%
-      </b>
-    </div>
-
-    <div>
-      Net PnL:
-      <b class="${net>=0?'bull':'bear'}">
-        ${net>=0?'+':''}${(net*100).toFixed(2)}%
-      </b>
-    </div>
-  `;
+      <div>
+        Net PnL:
+        <b class="${
+          net >= 0
+            ? 'bull'
+            : 'bear'
+        }">
+          ${(net * 100).toFixed(2)}%
+        </b>
+      </div>
+    `;
+  }
 }
 
 
-/* =========================================================
-   BUILD ASSET LIST
-========================================================= */
+// ============================================================
+// ASSET LISTS
+// ============================================================
 
-function buildLists(){
+function buildLists() {
 
-  const cats=[
+  const cats = [
     'bluechips',
     'l1l2',
     'defiai',
@@ -2614,151 +2862,159 @@ function buildLists(){
     'bigtech'
   ];
 
+  cats.forEach(
+    cat => {
 
-  cats.forEach(cat=>{
+      const box =
+        $('cat-' + cat);
 
-    const box=
-      $('cat-'+cat);
+      if (!box) return;
 
-    if(!box)return;
+      ASSETS
+        .filter(
+          a => a.cat === cat
+        )
+        .forEach(
+          a => {
 
-    ASSETS
-      .filter(
-        a=>a.cat===cat
-      )
-      .forEach(a=>{
+            const b =
+              document.createElement(
+                'button'
+              );
 
-        const b=
-          document.createElement(
-            'button'
-          );
+            b.className =
+              `sym-btn ${
+                a.sym ===
+                state.symbol
+                  ? 'active'
+                  : ''
+              }`;
 
-        b.className=
-          `sym-btn ${
-            a.sym===state.symbol
-              ? 'active'
-              : ''
-          }`;
+            b.id =
+              'sym-' +
+              a.sym;
 
-        b.id=
-          'sym-'+a.sym;
+            b.innerHTML = `
+              <span>
+                ${a.label}
+                <small>
+                  (${a.name})
+                </small>
+              </span>
 
-        b.innerHTML=`
+              <span
+                class="chg"
+                id="chg-${a.sym}"
+              >
+                …
+              </span>
+            `;
 
-          <span>
-            ${a.label}
-            <small>
-              (${a.name})
-            </small>
-          </span>
+            b.onclick =
+              () => {
 
-          <span
-            class="chg"
-            id="chg-${a.sym}"
-          >
-            …
-          </span>
-        `;
+                state.symbol =
+                  a.sym;
 
+                refreshActiveStates();
 
-        b.onclick=()=>{
+                loadAll();
+              };
 
-          state.symbol=
-            a.sym;
+            box.appendChild(b);
+          }
+        );
+    }
+  );
+
+  const row =
+    $('tfRow');
+
+  if (!row) return;
+
+  TIMEFRAMES.forEach(
+    t => {
+
+      const b =
+        document.createElement(
+          'button'
+        );
+
+      b.className =
+        `tf-btn ${
+          t.tf === state.tf
+            ? 'active'
+            : ''
+        }`;
+
+      b.textContent =
+        t.label;
+
+      b.onclick =
+        () => {
+
+          state.tf =
+            t.tf;
 
           refreshActiveStates();
 
           loadAll();
         };
 
-
-        box.appendChild(b);
-      });
-  });
-
-
-  const row=$('tfRow');
-
-  if(!row)return;
-
-  TIMEFRAMES.forEach(t=>{
-
-    const b=
-      document.createElement(
-        'button'
-      );
-
-    b.className=
-      `tf-btn ${
-        t.tf===state.tf
-          ? 'active'
-          : ''
-      }`;
-
-    b.textContent=
-      t.label;
-
-
-    b.onclick=()=>{
-
-      state.tf=
-        t.tf;
-
-      refreshActiveStates();
-
-      loadAll();
-    };
-
-
-    row.appendChild(b);
-  });
+      row.appendChild(b);
+    }
+  );
 }
 
-
-function refreshActiveStates(){
-
-  document
-    .querySelectorAll('.sym-btn')
-    .forEach(b=>{
-
-      b.classList.toggle(
-        'active',
-        b.id===
-          'sym-'+state.symbol
-      );
-    });
-
+function refreshActiveStates() {
 
   document
-    .querySelectorAll('.tf-btn')
-    .forEach((b,i)=>{
+    .querySelectorAll(
+      '.sym-btn'
+    )
+    .forEach(
+      b =>
+        b.classList.toggle(
+          'active',
+          b.id ===
+          'sym-' +
+          state.symbol
+        )
+    );
 
-      b.classList.toggle(
-        'active',
-        TIMEFRAMES[i]?.tf===
+  document
+    .querySelectorAll(
+      '.tf-btn'
+    )
+    .forEach(
+      (b,i) =>
+        b.classList.toggle(
+          'active',
+          TIMEFRAMES[i]?.tf ===
           state.tf
-      );
-    });
+        )
+    );
 }
 
 
-/* =========================================================
-   REFRESH
-========================================================= */
+// ============================================================
+// AUTO REFRESH
+// ============================================================
 
-function schedule(){
+function schedule() {
 
-  if(state.timer){
+  if (state.timer) {
 
     clearInterval(
       state.timer
     );
   }
 
+  if (
+    state.autoRefresh
+  ) {
 
-  if(state.autoRefresh){
-
-    state.timer=
+    state.timer =
       setInterval(
         loadAll,
         15000
@@ -2767,9 +3023,9 @@ function schedule(){
 }
 
 
-/* =========================================================
-   START
-========================================================= */
+// ============================================================
+// INITIALIZATION
+// ============================================================
 
 loadPersisted();
 
@@ -2779,154 +3035,153 @@ updatePaperUI();
 
 updateBotHistoryUI();
 
+if ($('btnBuy')) {
 
-if($('btnBuy')){
-
-  $('btnBuy').onclick=()=>
-    openPositionForSymbol(
-      state.symbol,
-      'LONG'
-    );
-}
-
-
-if($('btnSell')){
-
-  $('btnSell').onclick=()=>
-    openPositionForSymbol(
-      state.symbol,
-      'SHORT'
-    );
-}
-
-
-if($('btnQuickTrade')){
-
-  $('btnQuickTrade').onclick=()=>{
-
-    if(
-      state.signal &&
-      state.signal.verdict!=='HOLD'
-    ){
-
+  $('btnBuy').onclick =
+    () =>
       openPositionForSymbol(
         state.symbol,
-        state.signal.verdict==='BUY'
-          ? 'LONG'
-          : 'SHORT'
+        'LONG'
       );
-
-    }else{
-
-      alert(
-        'Brak sygnału.'
-      );
-    }
-  };
 }
 
+if ($('btnSell')) {
 
-if($('btnRunBacktest')){
+  $('btnSell').onclick =
+    () =>
+      openPositionForSymbol(
+        state.symbol,
+        'SHORT'
+      );
+}
 
-  $('btnRunBacktest').onclick=
+if ($('btnQuickTrade')) {
+
+  $('btnQuickTrade').onclick =
+    () => {
+
+      if (
+        state.signal &&
+        state.signal.verdict !==
+        'HOLD'
+      ) {
+
+        openPositionForSymbol(
+          state.symbol,
+          state.signal.verdict ===
+            'BUY'
+            ? 'LONG'
+            : 'SHORT'
+        );
+
+      } else {
+
+        alert(
+          'Brak sygnału.'
+        );
+      }
+    };
+}
+
+if ($('btnRunBacktest')) {
+
+  $('btnRunBacktest').onclick =
     runBacktest;
 }
 
+if ($('btnTgTest')) {
 
-if($('btnTgTest')){
-
-  $('btnTgTest').onclick=
+  $('btnTgTest').onclick =
     testTelegram;
 }
 
+if ($('multiBotSwitch')) {
 
-if($('multiBotSwitch')){
+  $('multiBotSwitch').onclick =
+    () => {
 
-  $('multiBotSwitch').onclick=()=>{
+      state.multiBotActive =
+        !state.multiBotActive;
 
-    state.multiBotActive=
-      !state.multiBotActive;
-
-
-    $('multiBotSwitch')
-      .classList.toggle(
-        'on',
-        state.multiBotActive
-      );
-
-
-    $('botStatusBadge').textContent=
-      state.multiBotActive
-        ? 'STATUS: AKTYWNY'
-        : 'STATUS: WYŁĄCZONY';
-
-
-    $('botStatusBadge').className=
-      state.multiBotActive
-        ? 'bull'
-        : 'bear';
-
-
-    logBot(
-      state.multiBotActive
-        ? 'Uruchomiono auto-tradera.'
-        : 'Zatrzymano auto-tradera.'
-    );
-
-
-    if(
-      state.multiBotActive
-    ){
-
-      runMultiCoinAutoTrader();
-    }
-  };
-}
-
-
-if($('autoToggle')){
-
-  $('autoToggle').onclick=()=>{
-
-    state.autoRefresh=
-      !state.autoRefresh;
-
-
-    $('autoSwitch')
-      .classList.toggle(
-        'on',
-        state.autoRefresh
-      );
-
-
-    schedule();
-  };
-}
-
-
-setInterval(()=>{
-
-  if($('clock')){
-
-    $('clock').textContent=
-      new Date()
-        .toLocaleTimeString(
-          'pl-PL'
+      $('multiBotSwitch')
+        .classList.toggle(
+          'on',
+          state.multiBotActive
         );
-  }
 
-},1000);
+      if ($('botStatusBadge')) {
 
+        $('botStatusBadge').textContent =
+          state.multiBotActive
+            ? 'STATUS: AKTYWNY'
+            : 'STATUS: WYŁĄCZONY';
+
+        $('botStatusBadge').className =
+          state.multiBotActive
+            ? 'bull'
+            : 'bear';
+      }
+
+      logBot(
+        state.multiBotActive
+          ? 'Uruchomiono auto-tradera.'
+          : 'Zatrzymano auto-tradera.'
+      );
+
+      if (
+        state.multiBotActive
+      ) {
+
+        runMultiCoinAutoTrader();
+      }
+    };
+}
+
+if ($('autoToggle')) {
+
+  $('autoToggle').onclick =
+    () => {
+
+      state.autoRefresh =
+        !state.autoRefresh;
+
+      if ($('autoSwitch')) {
+
+        $('autoSwitch')
+          .classList.toggle(
+            'on',
+            state.autoRefresh
+          );
+      }
+
+      schedule();
+    };
+}
+
+setInterval(
+  () => {
+
+    if ($('clock')) {
+
+      $('clock').textContent =
+        new Date()
+          .toLocaleTimeString(
+            'pl-PL'
+          );
+    }
+  },
+  1000
+);
 
 window.addEventListener(
   'resize',
-  ()=>{
+  () => {
 
     clearTimeout(
       window.__rp
     );
 
-    window.__rp=
+    window.__rp =
       setTimeout(
         loadAll,
         250
@@ -2935,8 +3190,10 @@ window.addEventListener(
 );
 
 
+// START
 loadAll();
 
 schedule();
 
 startBookTickerWS();
+```
