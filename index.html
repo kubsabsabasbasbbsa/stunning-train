@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="pl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#0B0F14" />
+  <meta name="description" content="Market Pulse — multi-asset paper trading, technical indicators, fees, slippage and backtesting." />
+  <title>Market Pulse — Multi-Asset Quant Engine</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/src/styles.css" />
+</head>
+<body>
+<div class="app">
+  <header class="top">
+    <div class="brand"><div class="brand-mark">MP</div><div class="brand-text"><h1>Market Pulse Multi-Asset Pro</h1><p>Paper trading • Fees &amp; slippage • 26 real Binance spot markets • Telegram</p></div></div>
+    <div class="status-cluster">
+      <span><span class="dot" id="statusDot"></span><span id="statusText">łączenie…</span></span>
+      <span id="clock">--:--:--</span>
+      <button class="refresh-toggle" id="autoToggle" type="button"><span class="switch on" id="autoSwitch"></span><span>auto-odświeżanie 15s</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="pane side">
+      <div class="side-group"><h3>Blue Chips</h3><div id="cat-bluechips"></div></div>
+      <div class="side-group"><h3>Layer 1 / Layer 2</h3><div id="cat-l1l2"></div></div>
+      <div class="side-group"><h3>DeFi / AI / Infra</h3><div id="cat-defiai"></div></div>
+      <div class="side-group"><h3>Metale / Crypto Commodities</h3><div id="cat-commodities"></div></div>
+      <div class="side-group"><h3>Additional Large Caps</h3><div id="cat-bigtech"></div></div>
+      <div class="side-group"><h3>Interwał główny</h3><div class="tf-row" id="tfRow"></div></div>
+    </aside>
+
+    <main class="pane center">
+      <div class="price-row"><span class="sym-name" id="curSymName">—</span><span class="price" id="curPrice">—</span><span class="change" id="curChange">—</span></div>
+      <div class="quote-row" aria-label="Binance live bid ask"><div class="quote-box bid"><span>BID / SPRZEDAŻ</span><strong id="curBid">—</strong></div><div class="quote-box spread"><span>SPREAD</span><strong id="curSpread">—</strong></div><div class="quote-box ask"><span>ASK / KUPNO</span><strong id="curAsk">—</strong></div></div>
+      <div class="chart-wrap"><div class="chart-label"><span>CENA + EMA20 + EMA200</span><span class="legend"><span><i class="legend-price"></i>cena</span><span><i class="legend-ema"></i>EMA20</span><span><i class="legend-bear"></i>EMA200</span></span></div><canvas id="priceCanvas" height="220"></canvas></div>
+      <div class="indicator-grid">
+        <div class="chart-wrap"><div class="ind-header"><span class="name">RSI (14)</span><span class="val" id="rsiVal">—</span></div><canvas id="rsiCanvas" height="90"></canvas></div>
+        <div class="chart-wrap"><div class="ind-header"><span class="name">MACD (12,26,9)</span><span class="val" id="macdVal">—</span></div><canvas id="macdCanvas" height="90"></canvas></div>
+      </div>
+
+      <section class="autotrade-suite">
+        <div class="autotrade-suite-header"><div class="autotrade-title-group"><span class="autotrade-title">⚡ Multi-Asset Quant Auto-Trader</span><span class="muted">Skanowanie 26 realnych rynków • WebSocket bid/ask</span></div><div class="bot-toggle"><span id="botStatusBadge">STATUS: WYŁĄCZONY</span><button class="switch" id="multiBotSwitch" aria-label="Włącz auto-tradera" type="button"></button></div></div>
+        <div class="bot-stats-grid">
+          <div class="stat-card"><div class="lbl">Skanowane aktywa</div><div class="val" id="botStatMarkets">26 / 26</div></div>
+          <div class="stat-card"><div class="lbl">Fees</div><div class="val gold" id="botStatTotalFees">0.00 $</div></div>
+          <div class="stat-card"><div class="lbl">Win rate</div><div class="val bull" id="botStatWinRate">0.0%</div></div>
+          <div class="stat-card"><div class="lbl">Czysty PnL</div><div class="val" id="botStatTotalPnl">+0.00 $</div></div>
+        </div>
+        <div class="cost-config-card"><div class="cost-config-header"><span>⚙️ Koszty egzekucji</span><span class="muted">wpływają na paper trading i backtest</span></div><div class="cost-inputs-grid">
+          <div class="field"><label>Taker fee (%)</label><input type="number" id="feeRate" value="0.05" step="0.01" min="0"></div>
+          <div class="field"><label>Slippage (%)</label><input type="number" id="slippageRate" value="0.03" step="0.01" min="0"></div>
+          <div class="field"><label>Funding / rollover (%/doba)</label><input type="number" id="fundingRate" value="0.01" step="0.005" min="0"></div>
+        </div></div>
+        <div class="autotrade-config-grid">
+          <div class="field"><label>Alokacja / pozycja ($)</label><input type="number" id="botAlloc" value="500" step="50" min="1"></div>
+          <div class="field"><label>Maks. pozycji</label><input type="number" id="botMaxPos" value="5" min="1" max="15"></div>
+          <div class="field"><label>MTF</label><select id="botMtfMode"><option value="enabled" selected>1h trend + 15m sygnał</option><option value="disabled">Interwał z UI</option></select></div>
+          <div class="field"><label>RSI filter</label><select id="botRsiFilter"><option value="strict">Rygorystyczne</option><option value="moderate" selected>Umiarkowane</option><option value="off">Wyłączone</option></select></div>
+        </div>
+        <div class="tg-config-card"><div class="tg-config-header"><span>✈️ Telegram</span><span id="tgStatusLabel" class="muted">Token z Vercel ENV</span></div><div class="tg-inputs-row"><div class="field"><label>Chat ID</label><input type="text" id="tgChatId" placeholder="987654321" autocomplete="off"></div><button class="btn-tg" id="btnTgTest" type="button">Testuj</button></div><small class="muted">Token bota nie jest już trzymany w przeglądarce. Ustaw <code>TELEGRAM_BOT_TOKEN</code> w Vercel.</small></div>
+        <div class="bot-console-layout"><div><div class="console-label">Dziennik zdarzeń</div><div class="bot-log-box" id="botLog">System gotowy.</div></div><div><div class="console-label">Zamknięte auto-transakcje</div><div class="bot-history-box"><table class="bot-history-table"><thead><tr><th>Para</th><th>Typ</th><th>Fees</th><th>Slip</th><th>Net PnL</th></tr></thead><tbody id="botHistoryRows"><tr><td colspan="5" class="empty-cell">Brak historii</td></tr></tbody></table></div></div></div>
+      </section>
+    </main>
+
+    <aside class="pane right-panel">
+      <div class="card"><div class="card-title">Sygnał aktywnego wykresu</div><div class="signal-badge"><div class="verdict hold" id="verdictText">—</div><div class="conf" id="confText">Oczekiwanie na dane…</div></div></div>
+      <div class="card"><div class="card-title">Manualny trading — paper</div><div class="balance-box"><span>Saldo:</span><span class="balance-val" id="paperBalance">10 000.00 $</span></div><div class="trade-form">
+        <div class="form-row"><div class="field"><label>Margin ($)</label><input type="number" id="tradeAmount" value="1000" step="100" min="1"></div><div class="field"><label>Dźwignia</label><select id="tradeLeverage"><option value="1">1x</option><option value="2" selected>2x</option><option value="3">3x</option><option value="5">5x</option><option value="10">10x</option></select></div></div>
+        <div class="form-row"><div class="field"><label>SL ATR</label><input type="number" id="tradeSL" value="2.0" step="0.1" min="0.1"></div><div class="field"><label>TP ATR</label><input type="number" id="tradeTP" value="2.5" step="0.1" min="0.1"></div></div>
+        <button class="btn btn-quick" id="btnQuickTrade" type="button">⚡ Quick Trade</button><div class="btn-group"><button class="btn btn-buy" id="btnBuy" type="button">LONG / KUP</button><button class="btn btn-sell" id="btnSell" type="button">SHORT / SPRZEDAJ</button></div>
+      </div></div>
+      <div class="card"><div class="card-title">Otwarte pozycje (<span id="posCount">0</span>)</div><div class="pos-list" id="positionsList"><div class="empty-note">Brak aktywnych pozycji</div></div></div>
+      <div class="card"><div class="card-title">Backtest z kosztami</div><button class="btn btn-backtest" id="btnRunBacktest" type="button">Uruchom backtest</button><div id="backtestResults" class="backtest-results"></div></div>
+    </aside>
+  </div>
+  <footer>Market Pulse Quant Engine • dane rynkowe: Binance Spot • paper trading only</footer>
+</div>
+<script type="module" src="/src/main.js"></script>
+</body>
+</html>

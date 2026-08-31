@@ -1,0 +1,9 @@
+{
+  "name": "market-pulse-vercel",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {"dev": "vercel dev", "build": "echo 'Static Vercel app - no build step required'", "start": "vercel dev"},
+  "engines": {"node": ">=20"},
+  "dependencies": {}
+}
