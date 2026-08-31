@@ -1,9 +1,19 @@
 {
   "version": 2,
   "functions": {
-    "api/*.js": {"runtime": "nodejs20.x", "maxDuration": 10}
+    "api/*.js": {
+      "maxDuration": 10
+    }
   },
   "headers": [
-    {"source":"/api/(.*)","headers":[{"key":"Cache-Control","value":"no-store"}]}
+    {
+      "source": "/api/(.*)",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "no-store"
+        }
+      ]
+    }
   ]
 }
